@@ -1,0 +1,400 @@
+\pdfoutput=1
+\documentclass[11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=1in]{geometry}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{placeins}
+\usepackage[most]{tcolorbox}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\captionsetup{font=small,labelfont=bf}
+\setlist{itemsep=2pt,topsep=3pt}
+\newcommand{\ci}[2]{\ensuremath{[#1,\,#2]}}
+\newcommand{\pts}{\,pts}
+\graphicspath{{figures/}}
+
+\title{When Budget Forcing Fails:\\ Forced ``Wait'' Extensions Add Little Beyond the Token Cap\\ and Run-to-Run Noise}
+\author{Luis Leal\\ \small Independent Researcher}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Budget forcing, introduced with s1, controls a reasoning model's thinking in two ways: it \emph{caps} thinking at a token budget, and it \emph{extends} thinking by suppressing the end-of-thinking delimiter and appending ``Wait''. The extension is credited with raising AIME 2024 accuracy of s1-32B from 50.0\% to 56.7\%. Prior work has already reported that most of the scaling comes from the cap and that forced extension is unreliable; we do not claim that as new. We measure \emph{how large} the extension effect is and how much of what single runs show is noise, using about 410,000 generated answers from ten open models and a paired re-analysis of the s1 authors' released outputs.
+(i) With s1-32B on 150 competition problems and four runs, where each forcing level continues the same trace, four forced Waits change accuracy by $+0.67$ points (95\% CI \ci{-0.67}{+2.00}) for 28\% more thinking tokens: equivalent to zero within a pre-specified $\pm5$-point margin, and excluding a gain of the published size.
+(ii) On the same traces, cutting thinking at 2,000 tokens costs 10.8 points \ci{7.3}{14.7}: the scaling curve is a truncation curve.
+(iii) In the authors' own files the headline gain is two problems of 30 (exact $p=0.50$), and none of 42 forcing comparisons is significant.
+(iv) Across six reasoning models at an 8,192-token budget the effect is small and positive ($+1.24$ points \ci{+0.62}{+1.89}), comes from two models, and changes sign with how capped traces are scored.
+(v) Identical greedy requests flip the grade of 3--7\% of reasoning-model answers, and a simulated 30-problem study reports a gain of at least 6.7 points 6\% of the time with paired traces and 23\% with separate runs when the true effect is $+0.67$.
+Forcing fails clearly in one case, a small distilled model driven to loop until the cap; elsewhere it mostly does little, at a cost. Our pipeline does not reproduce the published s1-32B baseline, a limit we discuss.
+\end{abstract}
+
+\section{Introduction}
+
+Test-time scaling spends more computation at inference to obtain better answers \citep{snell2024scaling}. For reasoning models, the simplest proposal is \emph{budget forcing} from s1 \citep{muennighoff2025s1}. It has two halves. The \emph{cap} ends the thinking phase once a token budget is reached and asks for the final answer. The \emph{extension} acts when the model tries to stop early: the end-of-thinking delimiter is suppressed and the string ``Wait'' is appended, so the model keeps reasoning. The headline result attributed to the extension is a rise from 50.0\% to 56.7\% on the 30 problems of AIME 2024 for the s1-32B model.
+
+Follow-up studies have questioned this. \citet{wu2025notsimple} examined the s1 authors' released AIME 2024 outputs and four other models and concluded that the scaling behaviour is ``largely attributed to scaling down by enforcing a maximum length'', while appending ``Wait'' gives inconsistent results because the model oscillates between answers. \citet{ghosal2025mirage} find, for three distilled reasoning models, that forced thinking first raises and then lowers accuracy, and that a majority vote over parallel samples uses the same tokens better. \citet{zhou2026overthinking} sweep the budget for s1-32B and a second 32B model and report diminishing and then negative returns. We therefore do not present ``the cap matters, the extension does little'' as a discovery: \citet{wu2025notsimple} published it first. What these studies leave open is quantitative. None of them reports an interval for the extension effect on s1-32B, repeats the forced and unforced runs, or compares the answer changes it observes with those between two identical runs (Table~\ref{tab:prior}). We ask how large the extension effect is, how tightly it can be bounded, and how much of the difference between a forced and an unforced run is the difference between any two runs.
+
+The question matters because the evidence base is thin. A 6.7-point gain on 30 problems is two problems, measured in single greedy runs. The s1 authors themselves note in an appendix that, even with the same random seeds and greedy sampling, their evaluation scores ``can change significantly across runs'' \citep[Appendix~B]{muennighoff2025s1}. Greedy decoding on current serving stacks is not deterministic \citep{yuan2025nondeterminism,atil2024nondeterminism}, and reasoning benchmarks are sensitive to implementation details \citep{hochlehnert2025sober}. A claim of this size needs intervals, repeated runs and a noise floor.
+
+\begin{tcolorbox}[colback=blue!3,colframe=blue!40!black,title=Contributions,fonttitle=\bfseries\small,left=4pt,right=4pt,top=3pt,bottom=3pt]
+\small
+\begin{enumerate}[leftmargin=*,itemsep=1pt]
+\item \textbf{A tight, paired bound on the extension effect for the model it was reported on.} Nested forcing levels on 150 problems and four runs give $+0.67$ points \ci{-0.67}{+2.00} for s1-32B, with an equivalence test at a margin set before the run (Section~\ref{sec:followup}).
+\item \textbf{A cap-versus-extension decomposition on the same traces}, which shows a 10.8-point cap effect next to the null extension effect (Section~\ref{sec:cap}).
+\item \textbf{A paired, per-problem re-analysis of the s1 authors' released outputs} that extends the AIME 2024 analysis of \citet{wu2025notsimple} to three benchmarks, two models and eight forcing levels, with tests: 0 of 42 comparisons significant (Section~\ref{sec:released}).
+\item \textbf{A noise calibration for this kind of claim}: re-run flip rates, per-run spread on AIME 2024, and the probability that a single 30-problem study reports the published gain when the true effect is near zero (Section~\ref{sec:noise}).
+\item \textbf{A cross-model estimate with never-forced control models}, and a demonstration that its sign depends on how capped traces are scored, including a 512-token answer limit in our own engine that a separate blinded re-scoring by an AI agent exposed (Sections~\ref{sec:sweep}--\ref{sec:scoring}).
+\item \textbf{Tests of the alternatives and of the failure hypotheses}: other strings, mid-trace insertion, majority voting at matched tokens, looping, problem difficulty and predictability, with a placebo for each where one exists (Section~\ref{sec:alternatives}).
+\end{enumerate}
+\end{tcolorbox}
+
+Figure~\ref{fig:overview} summarises the paper. Every estimate of the extension effect that has enough data to be informative lies within about two points of zero, and the only ones that reach the published gain are 30-problem estimates whose intervals also contain zero. Estimates of the cap effect are several times larger wherever the cap binds.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig1_overview}
+\caption{\textbf{Extension versus cap.} Each row is a paired estimate with a 95\% bootstrap interval over problems. Top: effect of forced Waits past the model's natural stop. Bottom: effect of giving the model more thinking room. The dashed line marks the published AIME 2024 gain of 6.7 points. Rows labelled ``s1 authors' files'' are our re-analysis of their released per-problem outputs.}
+\label{fig:overview}
+\end{figure}
+
+\section{Related work}
+
+\paragraph{Budget forcing and the closest prior work.} s1 \citep{muennighoff2025s1} introduced budget forcing together with a 32B model fine-tuned on 1,000 reasoning traces. Three studies come closest to ours; Table~\ref{tab:prior} compares the designs.
+
+\citet{wu2025notsimple} separates the same two halves that we do. For the cap, he truncates s1 (using the authors' released outputs) and three API models at decreasing lengths and finds the scaling curve in all of them, including models never trained on reasoning traces. For the extension, he appends ``Wait'' up to seven times for s1 and twice for four other models on AIME 2024 and observes that accuracy rises at the fourth Wait and falls at the fifth because single problems alternate between right and wrong, and that most answers do not change. His evidence is one greedy run per setting on 30 problems, with three sampled runs used only to measure how often answers repeat; no intervals or tests are reported. Our Sections~\ref{sec:released} and~\ref{sec:cap} confirm his two conclusions and add what his design could not: an interval for the extension effect, a repeated and nested test on new problems, and the same analysis on the larger benchmarks in the release.
+
+\citet{ghosal2025mirage} force ``Wait'' on DeepSeek-R1-Distill-Qwen-1.5B, 7B and R1-Distill-Llama-8B, three of the six reasoning models in our sweep, on GSM8K, MATH500 and AIME 2024, without a cap other than the context limit and up to about 16,000 thinking tokens. They report an initial rise in accuracy followed by a steady decline (for the 1.5B model on GSM8K, from 82.2\% to 87.3\% and then to 70.3\%), attribute the initial rise to higher variance of the answer distribution, not to better reasoning, and show that a majority vote over parallel traces is better at the same token budget. They do not study s1-32B and name larger models as future work.
+
+\citet{zhou2026overthinking} apply budget forcing to s1-32B and a DeepSeek-R1 32B model at budgets from 500 to 16,000 tokens in steps of 500 on AIME 2024 and 2025, MATH500 and GPQA-Diamond, at temperature 0. They report marginal utility that turns negative beyond about 12,000 tokens and count ``flips'' of answers between consecutive budgets, with bootstrap intervals on the ratio of negative to positive flips. At each budget their intervention both appends ``Wait'' when the model stops early and cuts it off when it runs long, so the cap and the extension are not separated, and flips are not compared with a repeated run.
+
+More broadly, \citet{zeng2025revisiting} and \citet{hassid2025dont} find that longer reasoning chains are not consistently more accurate and that shorter chains are often the correct ones, and \citet{gema2025inverse} construct tasks on which longer reasoning lowers accuracy.
+
+\begin{table}[t]
+\centering\footnotesize
+\caption{The three closest studies and this one. ``Separated'' asks whether the effect of the cap and of forced extension are estimated separately. Entries for prior work are taken from the main text of each paper.}
+\label{tab:prior}
+\setlength{\tabcolsep}{4pt}\begin{tabular}{@{}p{0.11\linewidth}p{0.18\linewidth}p{0.16\linewidth}p{0.10\linewidth}p{0.13\linewidth}p{0.11\linewidth}p{0.07\linewidth}@{}}
+\toprule
+Study & Models & Problems & Separated & Runs per setting & Intervals, tests & Re-run baseline\\
+\midrule
+\citet{wu2025notsimple} & s1-32B (authors' files) and 4 others & AIME 2024 (30) & yes & 1 greedy; 3 sampled for answer repetition & none & no\\
+\citet{ghosal2025mirage} & 3 R1 distills (1.5B--8B) & GSM8K, MATH500, AIME 2024 & partly (extension-only and exact-budget regimes) & not stated & none & no\\
+\citet{zhou2026overthinking} & s1-32B, R1 32B & AIME 2024+25 (60), MATH500, GPQA & no (joint budget sweep) & 1 greedy & bootstrap CIs on flip ratios & no\\
+This work & s1-32B, s1.1, 5 other reasoning models, 3 controls & 150 competition problems; 492 math; authors' files on 3 benchmarks & yes, on the same traces & 4 sampled (nested); 2 per condition in the sweep & paired bootstrap, permutation, Holm, equivalence & yes\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Variants and alternatives.} \citet{ringel2025continue} learn a dedicated continue-thinking token in place of the fixed string. \citet{metel2026thinking} propose a sequential method intended to stabilise accuracy as induced thinking grows. \citet{wang2025nowait} suppress tokens such as ``Wait'' and ``Hmm'' to shorten reasoning. Length can also be controlled by training \citep{aggarwal2025l1} or by guidance at decoding time \citep{li2025budget}, and thinking can be bypassed altogether \citep{ma2025nothinking}. Parallel alternatives sample several answers and vote \citep{wang2022selfconsistency,brown2024monkeys}; \citet{sharma2025sequential} argue for sequential refinement at matched compute. Over- and under-thinking in reasoning models are documented by \citet{chen2024overthinking}, \citet{wang2025underthinking} and surveyed by \citet{sui2025stop}.
+
+\paragraph{Evaluation noise and statistics.} \citet{yuan2025nondeterminism} show that batch size, GPU count and GPU type change the outputs of reasoning models under greedy decoding, and \citet{atil2024nondeterminism} document run-to-run variation under nominally deterministic settings. \citet{hochlehnert2025sober} find mathematical reasoning benchmarks highly sensitive to implementation choices. On the statistical side we follow recommendations for paired comparisons, clustered uncertainty, small-sample caution and power analysis \citep{dror2018hitchhiker,card2020power,bouthillier2021variance,miller2024errorbars,madaan2024variance,bowyer2025clt,wang2025noises}.
+
+\section{Experimental setup}
+\label{sec:setup}
+
+\paragraph{Intervention.} Generation proceeds in thinking segments. When the model emits its end-of-thinking delimiter and fewer than $k$ extensions have been applied, the delimiter is dropped, a newline and the string ``Wait'' are appended, and generation continues. After the last allowed extension the delimiter is let through and the answer is generated. We call $k$ the \emph{forcing level}; $k=0$ is no forcing. A trace that reaches the token budget while still thinking is \emph{capped}. Under the \emph{s1 protocol} a capped trace receives the end-of-thinking delimiter and a ``Final Answer:'' cue and is allowed to answer. Under \emph{cut-off} scoring the truncated text is graded as it is. We verified for every reasoning model that forcing fires: at nominal $k=6$ the mean number of extensions actually applied is 3.6--5.1, because some traces reach the cap first.
+
+\paragraph{Models.} Six reasoning models: DeepSeek-R1-Distill-Qwen 1.5B, 7B and 14B and R1-Distill-Llama-8B \citep{deepseek2025r1}, QwQ-32B \citep{qwq32b}, and s1.1-32B; the two 32B models are AWQ-quantized \citep{lin2023awq} in the cross-model experiments. Three instruction-tuned models without a thinking delimiter serve as \emph{controls}: Qwen2.5 1.5B and 7B \citep{qwen2024qwen25} and Llama-3.1-8B \citep{grattafiori2024llama3}. Forcing cannot fire on a control, so any change across its nominal levels is noise. The replication and follow-up use the unquantized s1-32B checkpoint in bfloat16. All generation uses vLLM \citep{kwon2023vllm}.
+
+\paragraph{Experiments.} Table~\ref{tab:experiments} lists the six experiments. Benchmarks are GSM8K \citep{cobbe2021gsm8k}, MATH500 \citep{hendrycks2021math,lightman2023verify}, AIME, ARC-Challenge \citep{clark2018arc}, MMLU-Pro \citep{wang2024mmlupro}, and for the follow-up AIME 2025 and HMMT February 2025 \citep{balunovic2025matharena}. The s1 authors' files additionally cover GPQA-Diamond \citep{rein2023gpqa}.
+
+\begin{table}[t]
+\centering\small
+\caption{Experiments. $k$ is the number of forced Waits. ``Nested'' means level $k$ continues the stored level $k-1$ trace, so levels are paired on a common prefix.}
+\label{tab:experiments}
+\begin{tabular}{@{}p{0.13\linewidth}p{0.2\linewidth}p{0.25\linewidth}p{0.24\linewidth}r@{}}
+\toprule
+Experiment & Models & Problems & Design & Answers\\
+\midrule
+E1 Main sweep & 6 reasoning, 3 controls & 920 items in 6 sets (492 distinct math, 400 multiple choice) & $k\in\{0,1,2,4,6\}$; 3 strings; $T\in\{0,0.6\}$; 2 runs; cap 8,192 & 386,400\\
+E2 Budget sweep & same 9 & AIME 2024 (30), MATH500 (first 100) & $k\in\{0,2,4,6\}$; caps 8,192 and 28,672; one greedy run & 9,360\\
+E3 Exact replication & s1-32B, bf16 & AIME 2024 (30) & $k\in\{0,6\}$; cap 32,000; 1 greedy and 4 sampled runs & 300\\
+E4 Released outputs & s1-32B, s1.1 (authors' runs) & AIME 2024 (30), MATH500 (500), GPQA-Diamond (198) & 0--8 Waits; caps 500--32k; other strings & public\\
+E5 Nested follow-up & s1-32B, bf16 & AIME 2022--2025, HMMT Feb 2025 (150) & $k=0..4$ nested; $T=0.6$; 4 runs; cuts at 2k/4k/8k/16k; two placebo strings & 6,180\\
+E6 Ablations & R1-Qwen-7B, QwQ-32B, s1-32B & MATH500-100 + AIME 2024 (130); the E5 set & nested $k=0..4$; insertion every 600 tokens; cuts; extra unforced samples for voting & 8,780\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Scoring.} Math answers are extracted from the answer section and compared after normalisation; a second, span-based scorer with symbolic equivalence is used as a sensitivity check. Multiple-choice answers are extracted by a staged extractor validated against an LLM judge on 144 stratified answers (letter agreement 92.4\%, $\kappa=0.91$). In E1 and E2 the engine produced no answer for capped traces, so the s1-protocol scores for those traces come from a separate answer-only pass (62,146 forced answers in E1). Section~\ref{sec:scoring} shows how much these choices matter.
+
+\paragraph{Statistics.} The unit of analysis is the problem. With several runs per condition, each problem's accuracy is its mean over runs. Intervals are percentile bootstraps over problems \citep{efron1979bootstrap}; $p$-values are paired sign-flip permutation tests or exact McNemar tests \citep{mcnemar1947note}; families of tests are corrected with Holm's procedure \citep{holm1979simple}. Equivalence is assessed with two one-sided tests \citep{schuirmann1987tost} on the 90\% interval.
+
+\paragraph{What was fixed in advance.} The hypotheses come from the project's research plan. For E5, the forcing levels ($k=0$ to $4$) and the $\pm5$-point equivalence margin were set in the run notebook's configuration before the run; we take the highest level against none, runs pooled, as its primary contrast. The $\pm2$-point margin used for sets of several hundred problems was chosen at analysis time, after the main sweep had been seen. Nothing was registered externally. The primary contrast of E1 (s1 protocol, $T=0$) was chosen \emph{after} we had seen the temperature split and the cut-off results; we report the alternatives beside it and do not describe it as pre-registered.
+
+\section{Results}
+
+\subsection{The authors' released outputs: two problems}
+\label{sec:released}
+
+The s1 authors released per-problem outputs for their evaluation runs \citep{s1results}. We re-graded them and compared every forced run with the unforced run on the same problems (Figure~\ref{fig:released}).
+
+The paper reports s1-32B at 50.0\% without and 56.7\% with budget forcing on AIME 2024, 92.6\% and 93.0\% on MATH500, and 56.6\% and 59.6\% on GPQA-Diamond, and states that the AIME gain flattens out at six Waits. In the released files, on AIME 2024, s1-32B solves 15 of 30 problems without forcing and 16, 16, 16, 17, 16, 17, 16 and 15 with one to eight Waits. The published gain is the four-Wait run: two problems fixed, none broken, exact $p=0.50$, interval \ci{0.0}{+16.7}. At eight Waits accuracy is back at 50.0\%. \citet{wu2025notsimple} analysed the same AIME files up to seven Waits and already observed that the changes come from single problems whose answers alternate; we confirm this and add the paired test. Because the best of several levels is reported, we also computed a selection-adjusted null: a gain of 6.7 points is at the 95th percentile of what choosing the best of eight levels yields by chance ($p=0.245$).
+
+The same release contains larger benchmarks, which to our knowledge have not been analysed per problem. On MATH500, s1-32B moves from 93.0\% to between 91.6\% and 93.0\%, and broken answers outnumber fixed ones at every level above two Waits. On GPQA-Diamond it gains 1.0 to 2.5 points with intervals that include zero. For the successor model s1.1 no AIME grade changes at any of six levels, and MATH500 rises by 0.6 to 0.8 points. Across all 42 forced-versus-unforced comparisons, none is significant even without multiplicity correction; in total 132 answers are fixed and 94 broken.
+
+The cap side of the same files is large. Caps of 500, 1,000, 2,000 and 4,000 thinking tokens give 0.0\%, 13.3\%, 30.0\% and 43.3\%; from 8,000 tokens upward accuracy is 50.0\% (Figure~\ref{fig:capext}b). Raising the cap from 2,000 to 32,000 tokens fixes six problems and breaks none ($+20.0$ points \ci{6.7}{33.3}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig3_s1_released}
+\caption{\textbf{Re-analysis of the s1 authors' released outputs for s1-32B.} Paired change in accuracy against the unforced run at each number of Waits, with 95\% intervals. Labels give problems fixed and broken. No comparison is significant.}
+\label{fig:released}
+\end{figure}
+
+\subsection{A nested, repeated test on s1-32B}
+\label{sec:followup}
+
+E5 was designed to give the extension a fair and well-powered test: the unquantized s1-32B checkpoint, s1's thinking budget of 32,000 tokens with a forced answer at the budget, 150 competition problems of which 60 post-date the model, and four sampled runs. Each forcing level continues the stored trace of the previous level, so the comparison between levels differs only in the forced continuation.
+
+Accuracy is 28.17\% without forcing and 28.83\%, 28.83\%, 29.00\% and 28.83\% with one to four Waits (Figure~\ref{fig:followup}a). The primary contrast, four Waits against none, is $+0.67$ points \ci{-0.67}{+2.00}, $p=0.46$. The 90\% interval is \ci{-0.33}{+1.83}, inside the pre-specified $\pm5$ margin, so equivalence is established at that margin; the smallest margin the data would support is 1.83 points, and the minimum detectable effect at 80\% power is 1.9 points. The 95\% interval ends exactly at $+2.00$, so we describe the effect as bounded at about two points and do not claim more. A gain of 6.7 points is excluded. Thinking grows from 7,292 to 9,302 tokens ($+28\%$).
+
+Of 600 problem--run pairs, 8 are fixed and 4 broken by four Waits; only 10 of the 150 problems change at all. Per added Wait, 14 answers are fixed and 10 broken in 2,400 steps. The final \emph{answer} is less stable than the final \emph{grade}: it is identical to the unforced answer in 71.8\% of the nested sequences, but most of the changes are from one wrong answer to another (32.8\% of sequences), and 97\% of sequences never change grade. By source (Figure~\ref{fig:followup}b), only AIME 2022 shows an interval above zero ($+4.2$ \ci{0.8}{8.3}; Holm-adjusted $p=0.75$). On the 60 problems from 2025 the effect is $-0.42$ \ci{-2.92}{+1.67}.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig4_followup}
+\caption{\textbf{Nested follow-up on s1-32B (E5).} (a) Accuracy change against no forcing at each level; labels give the extra thinking tokens. The shaded band is the pre-specified equivalence margin. (b) Effect of four Waits by problem source. The dashed line is the published gain.}
+\label{fig:followup}
+\end{figure}
+
+\subsection{The cap on the same traces}
+\label{sec:cap}
+
+Because E5 stores full traces, the cap can be applied to the same generations: each unforced trace is cut at a budget and given the forced answer. A sampled run capped at $B$ tokens has the same distribution as an uncapped run cut at $B$, so this costs only answer tokens. Cutting at 2,000 tokens lowers accuracy from 28.2\% to 17.3\%, a cap effect of 10.83 points \ci{7.33}{14.67}. Cutting at 4,000 tokens costs 2.83 points \ci{1.00}{5.00}. Cutting at 8,000 or 16,000 tokens changes no grade, although 11\% and 7\% of traces are still thinking at those points.
+
+Figure~\ref{fig:capext} puts both halves on one token axis. The curve rises steeply while the cap binds and is flat afterwards, and the forced-extension points continue the flat part. The authors' own files have the same shape, as \citet{wu2025notsimple} first showed for the cap side. Two other models agree (Appendix Figure~\ref{fig:interaction}): raising the budget from 2,048 to 16,384 tokens adds 18.5 points for QwQ-32B and 12.7 for R1-Distill-Qwen-7B, while four Waits at a fixed budget change accuracy by between $-0.4$ and $+1.2$ points, except $-2.7$ for R1-Distill-Qwen-7B at the full budget (Section~\ref{sec:looping}).
+
+In E2, across the six reasoning models, raising the budget from 8,192 to 28,672 tokens adds 7.2 points \ci{2.2}{13.3} on AIME 2024 and nothing on MATH500 ($-0.7$ \ci{-2.8}{+1.3}), where few traces are capped. The benchmark-balanced average is $+3.3$ \ci{0.5}{6.5}; weighted by problem it is $+1.2$ \ci{-0.9}{+3.3}. The budget effect is therefore specific to where the cap binds, and we do not summarise it with a single range.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig2_cap_vs_extension}
+\caption{\textbf{The scaling curve is a truncation curve.} (a) E5: accuracy against mean thinking tokens when the same traces are cut at a cap (orange) and when Waits are forced (blue). (b) The s1 authors' files on AIME 2024: accuracy by cap, then by number of Waits.}
+\label{fig:capext}
+\end{figure}
+
+\subsection{The replication on AIME 2024 and the noise floor}
+\label{sec:noise}
+
+\paragraph{Exact replication (E3).} With s1's prompt, delimiters, data file, budget and forced answer, s1-32B scores 36.7\% without forcing and 33.3\% with six Waits in a greedy run ($-3.3$ \ci{-23.3}{+16.7}; four problems better, five worse). Four sampled runs per arm give 37.5\% and 37.5\% ($0.0$ \ci{-8.3}{+7.5}; eight problems better, five worse). This experiment cannot exclude a 6.7-point effect; its value is in what it shows about variability. The four unforced runs score 36.7, 36.7, 43.3 and 33.3\%, and the four forced runs 36.7, 33.3, 36.7 and 43.3\% (Figure~\ref{fig:noise}b). Pairing any forced run with any unforced run gives reported ``gains'' from $-10.0$ to $+10.0$ points; 3 of the 16 pairings show a gain of at least 6.7 and 3 a loss of at least 6.7. Only 4 of 30 problems are solved in every unforced run and 13 in none; the other 13 depend on the run.
+
+\paragraph{The baseline gap.} Our unforced accuracy (35--37\% across E3 and the AIME 2024 slice of E5) is below the published 50.0\%. On the 29 problems that could be matched to the authors' greedy run, they solve five that we miss and we solve two that they miss (exact $p=0.45$). The gap is therefore suggestive rather than established on 30 problems, but it is consistent across our runs, and our traces are longer (mean 8,942 thinking tokens against 6,110). We checked prompt, grading, delimiters and answer format and found no difference; the remaining differences are numerical: the authors state that they ran their final evaluations in full precision, and report that batch size and tensor parallelism change their results, whereas we ran in bfloat16 on a single GPU with a different serving-stack version. In the authors' own files, switching s1.1 from float32 to bfloat16 leaves AIME accuracy unchanged at 56.7\% but changes the final answer on 47\% of AIME problems, 28\% of GPQA problems and 6\% of MATH500 problems. We cannot say what causes the gap. For reference, \citet{zhou2026overthinking} report s1-32B at 33\% to 48\% on AIME 2024 and 2025 combined, at budgets from 2,000 to 16,000 tokens, in a third pipeline; our unforced accuracy on those two years is 32\%. The settings differ, so this neither explains nor resolves the gap, but it shows that the level of this model's AIME accuracy varies across implementations. All our forcing comparisons are paired within our own pipeline, so they do not depend on the baseline level, but a test under the authors' exact numerical setting remains to be run.
+
+\paragraph{Greedy decoding is not a fixed point.} In E1, each condition was run twice. At $T=0$ the two runs return byte-identical text for only 14--57\% of answers from reasoning models, and the grade flips for 2.7--6.6\% of them (Figure~\ref{fig:noise}a). For control models the figures are 85--88\% and 0.7--1.6\%. Within one session a repeated greedy run of R1-Distill-Qwen-14B was identical on 60 of 60 traces, while switching the same model from bfloat16 to float32 left no trace identical and flipped 9 of 60 grades. These observations agree with \citet{yuan2025nondeterminism} and with the s1 authors' own description of traces that are identical for thousands of tokens and then diverge.
+
+\paragraph{How often does one small study show the published gain?} We drew 20,000 simulated 30-problem studies from the E5 data, where the true effect is $+0.67$ points (Figure~\ref{fig:noise}c). With paired traces, 5.8\% of studies report a gain of at least 6.7 points, and 6.9\% if the best forcing level is reported. If the forced and unforced arms are separate sampled runs, the figures are 22.8\% and 26.8\%, and 39.8\% of such studies report a gain \emph{or loss} of at least 6.7. Which design describes a given greedy comparison depends on how much of the trace the two runs share; given the non-determinism above, a real greedy comparison lies between the two.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig8_noise}
+\caption{\textbf{Noise floor.} (a) Share of answers whose grade flips between two runs of the same greedy request in E1 (controls marked *), with the share of byte-identical outputs. (b) Accuracy of each sampled run in the exact replication; bars are means, dashed lines the published values. (c) Share of simulated 30-problem studies reporting a gain $\geq 6.7$ points (dark) or a gain or loss that large (light), when the true effect is $+0.67$. P = paired traces, S = separate runs; 4 = four Waits, best = best level reported.}
+\label{fig:noise}
+\end{figure}
+
+\subsection{Six reasoning models at a fixed budget}
+\label{sec:sweep}
+
+E1 asks whether the null on s1-32B generalises. On 492 distinct math problems, at $T=0$ and under the s1 protocol, six Waits raise the accuracy of the six reasoning models by $+1.24$ points \ci{+0.62}{+1.89} ($p<0.001$). At $T=0.6$ the estimate is $+1.71$ \ci{+1.13}{+2.30}. This is a real, small, positive effect, and it has three qualifications.
+
+First, two models carry it (Figure~\ref{fig:models}a): R1-Distill-Llama-8B ($+4.17$ \ci{1.97}{6.32}, Holm $p=0.001$) and QwQ-32B ($+2.95$ \ci{1.39}{4.59}, Holm $p=0.003$). The other four lie between $-0.42$ and $+0.64$ with intervals that include zero, and without the two the pooled estimate is $+0.08$ \ci{-0.58}{+0.78}. Second, it is located on the easier benchmarks: GSM8K $+2.08$ \ci{0.82}{3.31} and MATH500 $+0.75$ \ci{0.03}{1.44}, against $+0.37$ \ci{-0.96}{+1.82} on AIME 2022--2024 and $-0.46$ \ci{-1.39}{+0.37} on AIME 2024. Third, the never-forced controls are flat at $T=0$ ($+0.03$ \ci{-0.25}{+0.34}) but drift by $-2.37$ points \ci{-3.71}{-1.08} across nominal levels at $T=0.6$, which we cannot explain; we therefore do not use a difference-in-differences at that temperature and treat the $T=0.6$ estimate with caution.
+
+The price is consistent. Generated tokens rise by 41--103\% at six Waits depending on the model, and the share of answers that end at the cap rises for every reasoning model, to 70--81\% for three of them (Figure~\ref{fig:cost}a). Among answers that forcing breaks, the share whose forced trace was cut at the cap grows from 35\% at one Wait to 52\% at six (Figure~\ref{fig:cost}b).
+
+On multiple choice the pooled effect is larger, $+5.5$ points \ci{4.5}{6.6} over both temperatures, but it falls to $+2.1$ \ci{1.3}{2.9} among answers that had already stated a letter without forcing. Much of the gain is the model being made to commit to an answer.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig5_models}
+\caption{\textbf{Main sweep (E1).} (a) Effect of six Waits per reasoning model on 492 math problems. (b) Pooled estimates, and the three control models on which forcing cannot fire.}
+\label{fig:models}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig13_cost}
+\caption{\textbf{What forcing costs at a fixed 8,192-token budget (E1).} (a) Share of answers that end at the cap, by model. (b) Composition of the answers that forcing turns from right to wrong.}
+\label{fig:cost}
+\end{figure}
+
+\subsection{The measured effect depends on how capped traces are scored}
+\label{sec:scoring}
+
+Because forcing pushes traces into the cap, the treatment of capped traces enters the estimate directly. With our scorers (Figure~\ref{fig:scoring}a), the $T=0$ effect is $+1.24$ under the s1 protocol, $+1.50$ \ci{0.87}{2.14} with the span scorer, $-0.15$ \ci{-0.86}{+0.60} when capped traces are scored as cut off, and $-3.36$ \ci{-4.12}{-2.55} when they are scored as cut off with the span scorer. A reader could report ``forcing helps'' or ``forcing hurts'' from the same generations.
+
+As a check on our own scoring, we had a separate AI coding agent, given the raw generations but no access to our analysis or results, re-score them with a separately written and hand-validated extractor under a plan it committed before opening any data file (Figure~\ref{fig:scoring}b). Counting every capped trace as wrong gives $-17.4$ points \ci{-19.4}{-15.5}. Its planned scoring, which takes the answer only from the answer region, gives $+8.9$ \ci{7.3}{10.6}. That audit traced the size of the second number to our engine: in E1 and E2 the answer phase is limited to 512 tokens, 12\% of unforced traces have an answer phase with no final answer in it, and forcing moves such traces into the capped state where the answer-only pass rescues them. With the last committed answer graded instead, which removes that artefact, its estimate is $+1.6$ \ci{0.7}{2.5}, close to our both-temperature estimate of $+1.47$ \ci{1.01}{1.96}. The $+1.6$ scoring was chosen after seeing results and should be read as a sensitivity analysis. E3, E5 and E6 use an engine with a 4,096- or 1,024-token answer limit and a forced answer at the budget, and are not affected.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig6_scoring}
+\caption{\textbf{Scoring sensitivity of the main-sweep effect.} (a) Our scorers at $T=0$. (b) The separate blinded re-scoring of the same generations by an AI agent, pooling both temperatures and the ``Wait'' string only; its populations and weighting differ from (a), so compare within panels.}
+\label{fig:scoring}
+\end{figure}
+
+\subsection{Forcing compared with simply running again}
+\label{sec:flips}
+
+Does forcing change answers more than a re-run does? Figure~\ref{fig:flips} compares, for the reasoning models on math, the share of answers fixed and broken by forcing with the share ``fixed'' and ``broken'' by repeating the unforced run. At $T=0.6$ a plain re-run fixes 6.0\% and breaks 5.6\% of answers; six Waits fix 7.1\% and break 5.3\%. At $T=0$ a re-run fixes 2.4\% and breaks 2.1\%; six Waits fix 4.3\% and break 3.2\%.
+
+Two statements follow, and both halves of each matter. Most of the flips seen between a forced and an unforced run would also be seen between two unforced runs. But forcing is not only a re-draw: it fixes more than a re-run at both temperatures, which is the source of the small positive effect of Section~\ref{sec:sweep}, and at $T=0$ it also breaks more. Among answers that were correct without forcing, 4.65\% are broken by six Waits against 2.90\% by a re-run at $T=0$ (excess $+1.72$ points \ci{0.65}{2.79}); at $T=0.6$ the excess is $-0.47$ \ci{-1.71}{+0.73}. The original hypothesis that forcing makes models abandon correct answers thus has weak support under greedy decoding and none under sampling. This bears on how flip counts should be read. \citet{zhou2026overthinking} count answer flips between consecutive budgets in single greedy runs and interpret right-to-wrong flips as overthinking. In our data two runs of the \emph{same} greedy request already flip 2.7--6.6\% of grades for reasoning models (Section~\ref{sec:noise}), so a flip count needs the re-run rate beside it before it can be attributed to the extra thinking.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig7_flips}
+\caption{\textbf{Flips under forcing against flips under a plain re-run} (six reasoning models, 492 math problems, s1 protocol). The leftmost pair in each panel is the same unforced request run twice.}
+\label{fig:flips}
+\end{figure}
+
+\subsection{Alternatives: other strings, other positions, voting}
+\label{sec:alternatives}
+
+Figure~\ref{fig:alternatives} collects the comparisons.
+
+\paragraph{``Wait'' is not special.} In E1, replacing ``Wait'' by ``Hmm'' changes the effect by $-0.33$ points \ci{-1.20}{+0.56} and by ``Actually'' by $-0.98$ \ci{-1.92}{-0.03}; both pairs are equivalent within $\pm2$ points, although the second interval excludes zero before correction (Holm $p=0.12$). In E5, on one run and one or two insertions, ``Hmm'' and an empty continuation (suppression only) each differ from ``Wait'' by $-0.33$ points and are equivalent within $\pm5$. The two tests use different models, margins and strings, and the E5 arm rests on a run in which ``Wait'' itself had no effect; together they give no sign of a string-specific benefit. The s1 paper concludes that ``Wait'' generally gives the best performance; in the authors' files that conclusion rests, on AIME 2024, on one problem: two suppressions with no string, ``Hmm'' or ``Alternatively'' each give 15 of 30 correct against 16 for ``Wait''.
+
+\paragraph{Insertion position.} Inserting ``Wait'' every 600 thinking tokens, without suppressing the model's own stop, is not better than inserting it at the natural stop: the difference is $-1.5$ points \ci{-4.6}{+1.2} for QwQ-32B and $+1.2$ \ci{-3.1}{+5.4} for R1-Distill-Qwen-7B. For s1-32B it is $-4.3$ \ci{-8.7}{0.0} ($p=0.07$, Holm $p=0.62$). This last result is borderline and under-powered (minimum detectable effect about 6 points) and should be re-tested rather than read as a null.
+
+\paragraph{Majority voting at matched tokens.} We compared four Waits with a majority vote over unforced samples that uses at least as many thinking tokens. For R1-Distill-Qwen-7B the vote is better by 4.3 points \ci{1.1}{7.7} (Holm $p=0.04$). For QwQ-32B and s1-32B the two are indistinguishable ($+0.3$ in favour of forcing, intervals \ci{-1.9}{+2.8} and \ci{-1.0}{+1.6}). Our result for R1-Distill-Qwen-7B agrees with \citet{ghosal2025mirage}, who report that parallel traces with a majority vote beat forced thinking for the R1 distillations. It does not extend to the two 32B models, which they did not test. We therefore do not claim that voting beats forcing in general; forcing is not shown to be the better use of tokens for any model we tested. The s1 paper argues that sequential scaling is more effective than parallel scaling, but its voting baseline is the base model (Qwen2.5-32B-Instruct), not s1-32B. The authors' released voting runs of s1-32B are sampled at temperature 1 and are not token-matched to their forced runs, so we do not use them for this comparison.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig11_alternatives}
+\caption{\textbf{Alternatives to appending ``Wait'' at the natural stop.} Paired differences with 95\% intervals. Groups, top to bottom: other strings; insertion every 600 tokens; four Waits against a token-matched majority vote; and stopping the forcing at the first detected loop (exploratory).}
+\label{fig:alternatives}
+\end{figure}
+
+\subsection{Where forcing clearly fails: a small model driven into the cap}
+\label{sec:looping}
+
+One failure is unambiguous in its mechanism, if not in its size. For R1-Distill-Qwen-7B at a 16,384-token budget (E6), accuracy is 84.2, 84.2, 83.1, 82.7 and 81.5\% at zero to four Waits, mean thinking grows from 4,594 to 13,563 tokens, and the share of traces ending at the cap grows from 9\% to 60\% (Figure~\ref{fig:looping}). The mean 4-gram repetition score of its traces rises from 0.12 to 0.45; with the same number of mid-trace insertions it stays at 0.13. The accuracy change, $-2.7$ points \ci{-5.8}{+0.4}, does not exclude zero, so the loss is suggestive; the tripling of cost is not in doubt. QwQ-32B under the same protocol lengthens by 16\% and does not loop. The decline is consistent with the steady loss of accuracy that \citet{ghosal2025mirage} report for the same model family under prolonged forcing; our traces add that the loss coincides with repetition and with running into the cap. An exploratory rule that stops forcing at the first detected loop recovers the loss for R1-Distill-Qwen-7B ($+3.8$ points over plain forcing, \ci{1.5}{6.5}, with 32\% fewer tokens); the rule was devised after seeing these traces and needs confirmation on new data.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig9_looping}
+\caption{\textbf{Forced extension pushes a small distilled model into the cap} (E6; 130 problems, two runs, 16,384-token budget). QwQ-32B is shown for contrast.}
+\label{fig:looping}
+\end{figure}
+
+\subsection{The remaining hypotheses of the original plan}
+\label{sec:hypotheses}
+
+\paragraph{Difficulty.} The plan predicted that forcing helps most on problems of medium difficulty. With difficulty defined on one run and the effect measured on the other (Figure~\ref{fig:diffpred}a), the inverted-U contrast, medium minus the mean of hard and easy, is $+1.56$ points \ci{0.33}{2.76} ($p=0.010$) at $T=0.6$ and $+1.10$ \ci{-0.11}{+2.42} ($p=0.084$) at $T=0$. Medium does not differ from hard ($+0.65$ \ci{-0.99}{+2.22}); the contrast is driven by the easy tercile, where there is little room to improve and, at $T=0$, a loss of 1.2 points. We read this as partial and fragile support that is hard to separate from a ceiling effect.
+
+\paragraph{Model size.} Across six models the rank correlation between size and effect is $0.55$ ($p=0.26$). Six points, confounded with model family and quantization, do not support a conclusion.
+
+\paragraph{Predictability.} Gradient-boosted classifiers on features of the unforced trace predict which answers forcing will fix (AUC 0.76) and break (AUC 0.74) under problem-grouped cross-validation (Figure~\ref{fig:diffpred}b). The same features predict which answers a plain re-run will ``fix'' and ``break'' \emph{better} (AUC 0.81 and 0.80). The classifiers mostly detect unstable answers, not answers that forcing in particular will change, and on a held-out model the AUC falls to 0.68 and 0.72.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{fig12_difficulty_predict}
+\caption{\textbf{Difficulty and predictability (E1).} (a) Effect of six Waits by difficulty tercile. (b) AUC for predicting which answers change, for forcing, for a re-run placebo, and for forcing on a held-out model.}
+\label{fig:diffpred}
+\end{figure}
+
+\section{Discussion}
+
+\paragraph{What the evidence supports.} For s1-32B on competition mathematics, forced extension changes accuracy by about two-thirds of a point with an interval that ends at two points, at a cost of 28\% more thinking. The published gain is two problems in a single run and is not distinguishable, in the authors' own files or in ours, from run-to-run variation. Across other reasoning models there is a real effect of about one point at a tight budget, carried by two models and located on easier benchmarks. The cap is the part of budget forcing with large and repeatable consequences: where it binds, removing it is worth several to tens of points.
+
+\paragraph{What it does not support.} It does not show that forcing never helps: two models gain three to four points, and we do not know why. It does not show that forcing generally harms correct answers: the excess breakage is confined to greedy decoding and is small. It does not show that voting is generally better. And it does not test the published system under its original numerical setting.
+
+\paragraph{Relation to the earlier findings.} Our results agree with \citet{wu2025notsimple} on both halves and turn his qualitative observation into a bound. They agree with \citet{ghosal2025mirage} that forcing can degrade small distilled models and that its apparent gains are hard to tell from added variance: in our data forcing mostly re-draws answers, and what it adds beyond a re-run is about one point. They differ from \citet{ghosal2025mirage} and \citet{zhou2026overthinking} in one respect. Both report that accuracy eventually \emph{falls} under heavy forcing; for s1-32B we see no fall, but we forced at most four Waits (about 2,000 extra tokens), far short of the fixed 12,000--16,000-token budgets at which they observe the decline, so our data neither confirm nor contradict it. The decline we do see, on MATH500 in the authors' files and for R1-Distill-Qwen-7B, appears where forcing lengthens traces most.
+
+\paragraph{Recommendations.} For claims about sequential test-time scaling we suggest five practices, each of which changed a conclusion in this study. (1) Separate the cap from the extension and report them on the same traces. (2) State the rule for capped traces and the answer-phase limit. (3) Use paired designs with repeated runs and report intervals and, for nulls, an equivalence margin fixed in advance. (4) Report a re-run baseline next to every flip count. (5) Include a model on which the intervention cannot fire.
+
+\section{Limitations}
+
+\begin{itemize}[leftmargin=*]
+\item \textbf{Baseline not reproduced.} Our s1-32B scores 35--37\% on AIME 2024 against the published 50.0\% (Section~\ref{sec:noise}). Conclusions are about paired differences within our pipeline.
+\item \textbf{Post hoc primary analysis in E1.} The $T=0$, s1-protocol contrast was chosen after seeing results. For E5 the forcing levels and the $\pm5$ margin were set in the run configuration before the run; the $\pm2$ margin was chosen at analysis time; nothing was registered externally.
+\item \textbf{Engine artefact in E1 and E2.} The 512-token answer limit and the absence of an answer at the cap make the main-sweep estimate depend on scoring (Section~\ref{sec:scoring}).
+\item \textbf{Unexplained control drift} of $-2.4$ points at $T=0.6$ in E1, and of about $-1$ point in E2.
+\item \textbf{Scope.} The well-powered results are on mathematics, one model family for the nested design, English only. Two of the six reasoning models in E1 are quantized, including one of the two that gain, and the s1.1 quantization is our own.
+\item \textbf{Data quality.} Outputs of R1-Distill-Llama-8B contained byte-level tokenizer markers that were repaired before scoring. The MMLU-Pro subset contains only business and law questions. All 30 AIME 2024 problems are inside the 90-problem AIME set but only 28 were merged by text matching, so two problems are counted twice among the 492; the effect on any estimate is negligible.
+\item \textbf{Range of forcing.} We forced at most four Waits in the nested design and six in the sweep. We did not force thinking to a fixed large budget, the regime in which \citet{ghosal2025mirage} and \citet{zhou2026overthinking} report declining accuracy.
+\item \textbf{Small or single-run arms.} The string comparison in E5 uses one run; the position result for s1-32B is under-powered; the loop-aware rule is exploratory.
+\item \textbf{Contamination.} Older AIME problems may be in training data; the 2025-only subset (60 problems) is the check, with a wider interval.
+\end{itemize}
+
+\section{Conclusion}
+
+Budget forcing bundles a cap and an extension. In the authors' released outputs and in repeated, paired runs of the same model, the cap accounts for the scaling curve, and the extension adds tokens and no accuracy that we can measure beyond about two points. Across other reasoning models a gain of about one point exists, comes from two models, and can be made to appear larger, vanish or reverse by the scoring of capped traces. A two-problem difference on a 30-problem benchmark was weak evidence when it was reported, and single runs can neither confirm nor refute it. The direct test on the published system under its original numerical setting, and an explanation of why two models benefit, are the natural next steps.
+
+\paragraph{Reproducibility.} The run and analysis notebooks with their saved outputs, the figure script with the source cell of every plotted number, and per-answer tables (condition, token counts and grades for each generated answer) are available at \url{https://github.com/llealgt/budget-forcing-fails}; the full generated texts are several gigabytes and are available on request. The s1 authors' outputs are public \citep{s1results}.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\appendix
+\FloatBarrier
+\section{Additional results}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{fig10_budget_interaction}
+\caption{\textbf{Forcing at each budget (E5, E6).} Top: accuracy without forcing when the same traces are cut at each budget. Bottom: effect of four Waits at that budget with 95\% intervals.}
+\label{fig:interaction}
+\end{figure}
+
+\begin{table}[h]
+\centering\small
+\caption{Budget sweep (E2), six reasoning models, s1 protocol; cut-off scoring in parentheses where it differs in sign or by more than two points. Balanced = equal weight per benchmark.}
+\label{tab:budget}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Contrast & AIME 2024 ($n=30$) & MATH500 ($n=100$) & Balanced\\
+\midrule
+Budget, 8,192 $\to$ 28,672, no forcing & $+7.2$ \ci{2.2}{13.3} & $-0.7$ \ci{-2.8}{1.3} & $+3.3$ \ci{0.5}{6.5}\\
+\quad (cut-off scoring) & ($+12.2$ \ci{6.7}{19.4}) & ($+2.3$ \ci{0.0}{4.7}) & ($+7.3$ \ci{4.3}{10.9})\\
+Six Waits at 28,672 & $-2.8$ \ci{-8.3}{2.2} & $-0.3$ \ci{-3.2}{2.7} & $-1.6$ \ci{-4.6}{1.3}\\
+Six Waits at 8,192 & $-1.1$ \ci{-5.0}{2.8} & $+2.5$ \ci{1.0}{4.2} & $+0.7$ \ci{-1.6}{2.8}\\
+\quad (cut-off scoring) & ($-3.9$ \ci{-8.9}{1.1}) & ($-0.2$ \ci{-2.3}{1.8}) & ($-2.0$ \ci{-4.8}{0.7})\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{Smallest equivalence margin supported by each estimate ($\delta^*$, the larger absolute end of the 90\% interval), the margin used in the analysis (5 set before the E5 run; 2 chosen at analysis time), and whether a 6.7-point gain is excluded by the 95\% interval.}
+\label{tab:equiv}
+\begin{tabular}{@{}p{0.40\linewidth}rcrrc@{}}
+\toprule
+Estimate & $n$ & Effect [95\% CI] & $\delta^*$ & Margin & $+6.7$ excl.\\
+\midrule
+E5, s1-32B, 0$\to$4, all problems & 150 & $+0.67$ \ci{-0.67}{2.00} & 1.83 & 5 & yes\\
+E5, 2025-only problems & 60 & $-0.42$ \ci{-2.92}{1.67} & 2.50 & 5 & yes\\
+E3, s1-32B, AIME 2024, 4 runs, 0$\to$6 & 30 & $0.00$ \ci{-8.33}{7.50} & 6.67 & 5 & no\\
+E1, six models, math, $T=0$, 0$\to$6 & 492 & $+1.24$ \ci{0.62}{1.89} & 1.78 & 2 & --\\
+E1, six models, math, $T=0.6$ & 492 & $+1.71$ \ci{1.13}{2.30} & 2.19 & 2 & --\\
+E1, AIME 2024, $T=0$ & 30 & $-0.46$ \ci{-1.39}{0.37} & 1.30 & 5 & yes\\
+E4, s1-32B, AIME 2024, 0$\to$4 Waits & 30 & $+6.67$ \ci{0.00}{16.67} & 13.50 & 5 & no\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering\small
+\caption{Per-Wait accounting in the nested follow-up (E5): 600 problem--run pairs per step.}
+\label{tab:steps}
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Step & Accuracy before & after & Fixed & Broken & Extra thinking tokens\\
+\midrule
+$0\to1$ & 28.17 & 28.83 & 7 & 3 & 842\\
+$1\to2$ & 28.83 & 28.83 & 4 & 4 & 524\\
+$2\to3$ & 28.83 & 29.00 & 3 & 2 & 344\\
+$3\to4$ & 29.00 & 28.83 & 0 & 1 & 300\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}
